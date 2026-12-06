@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Markdig" Version="1.6.0" />
     <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.0" />
     <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.0" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Json" Version="11.0.0-rc.3.26522.148" />
@@ -15,6 +16,7 @@
     <PackageReference Include="Microsoft.Extensions.Http" Version="11.0.0-rc.3.26522.148" />
     <PackageReference Include="ModelContextProtocol" Version="2.3.1" />
     <PackageReference Include="Mscc.GenerativeAI.Microsoft" Version="3.1.0" />
+    <PackageReference Include="Spectre.Console" Version="0.57.2" />
     <PackageReference Include="System.Management" Version="11.0.0-rc.3.26522.148" />
   </ItemGroup>
 

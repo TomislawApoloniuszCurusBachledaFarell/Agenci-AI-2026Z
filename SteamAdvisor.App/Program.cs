@@ -1,9 +1,9 @@
-﻿using System.Text;
-using Microsoft.Extensions.AI;
+﻿using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;
 using SteamAdvisor.App.Configuration;
+using SteamAdvisor.App.Rendering;
 using SteamAdvisor.App.Skills;
 
 namespace SteamAdvisor.App;
@@ -26,6 +26,9 @@ internal class Program
         - Sprawdzanie informacji przez narzędzia i api steam jest priorytetem. Sprawdzanie w innych źródłach jest ostatecznością. Jeśli możesz zawsze używaj toolsów.
         - Gdy pobierzesz wymagania gry, odnieś je do parametrów komputera użytkownika i wskaż, czy spełnia wymagania minimalne lub zalecane.
         - Bądź zwięzły, ale pomocny.
+        - Formatuj odpowiedzi w Markdownie (nagłówki, pogrubienia, listy) — aplikacja wyświetla go w konsoli jako sformatowany tekst. Nie używaj HTML.
+        - Dane porównawcze (ceny, zniżki, oceny, języki, porównania kilku gier) przedstawiaj jako tabelę Markdown z wierszem nagłówków i separatorem, np. | Gra | Cena | i |---|---|.
+        - Gdy porównujesz wymagania sprzętowe gry z komputerem użytkownika, zawsze przedstaw je w tabeli Markdown: komponent, wymagania minimalne, zalecane, komputer użytkownika.
         """;
 
     static async Task Main(string[] args)
@@ -107,8 +110,6 @@ internal class Program
         }
 
         var skills = new SkillRegistry()
-            .Register(new TableFormattingSkill())
-            .Register(new MarkdownCleanupSkill())
             .Register(new GameTitleSkill());
         chatOptions ??= new ChatOptions();
         var tools = chatOptions.Tools?.ToList() ?? [];
@@ -169,9 +170,10 @@ internal class Program
                     .OfType<FunctionCallContent>()
                     .ToList();
 
+                Console.WriteLine();
                 if (toolCalls.Count > 0)
                 {
-                    Console.ForegroundColor = ConsoleColor.DarkCyan;
+                    Console.ForegroundColor = ConsoleColor.Cyan;
                     foreach (var tc in toolCalls)
                     {
                         if (skills.IsSkill(tc.Name))
@@ -186,9 +188,10 @@ internal class Program
                         Console.WriteLine($"  used: {tc.Name}({argsText})");
                     }
                     Console.ResetColor();
+                    Console.WriteLine();
                 }
 
-                Console.WriteLine(WithExactSkillTables(response, toolCalls));
+                MarkdownConsoleRenderer.Write(response.Text);
                 messages.AddRange(response.Messages);
             }
             catch (Exception ex)
@@ -204,81 +207,5 @@ internal class Program
             }
             Console.WriteLine();
         }
-    }
-
-    private static string WithExactSkillTables(ChatResponse response, IReadOnlyList<FunctionCallContent> toolCalls)
-    {
-        var resultsByCallId = response.Messages
-            .SelectMany(message => message.Contents)
-            .OfType<FunctionResultContent>()
-            .Where(result => result.CallId is not null)
-            .GroupBy(result => result.CallId!)
-            .ToDictionary(group => group.Key, group => group.Last().Result);
-
-        var tables = new List<string>();
-        foreach (var call in toolCalls)
-        {
-            if (!string.Equals(call.Name, "table_formatting", StringComparison.Ordinal) || call.CallId is null)
-                continue;
-
-            if (resultsByCallId.TryGetValue(call.CallId, out var result) && result is not null)
-                tables.Add(result.ToString() ?? string.Empty);
-        }
-
-        if (tables.Count == 0)
-            return response.Text ?? string.Empty;
-
-        return ReplaceTables(response.Text ?? string.Empty, tables);
-    }
-
-    private static string ReplaceTables(string answer, IReadOnlyList<string> tables)
-    {
-        var lines = answer.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n').Split('\n');
-        var output = new StringBuilder();
-        var tableIndex = 0;
-        var lineIndex = 0;
-
-        while (lineIndex < lines.Length)
-        {
-            if (tableIndex < tables.Count && IsTableLine(lines[lineIndex]))
-            {
-                while (lineIndex < lines.Length && IsTableLine(lines[lineIndex]))
-                    lineIndex++;
-
-                while (lineIndex < lines.Length && string.IsNullOrWhiteSpace(lines[lineIndex])
-                       && lineIndex + 1 < lines.Length && IsTableLine(lines[lineIndex + 1]))
-                {
-                    lineIndex++;
-                }
-
-                output.AppendLine(tables[tableIndex].TrimEnd('\r', '\n'));
-                tableIndex++;
-                continue;
-            }
-
-            output.AppendLine(lines[lineIndex]);
-            lineIndex++;
-        }
-
-        while (tableIndex < tables.Count)
-        {
-            output.AppendLine();
-            output.AppendLine(tables[tableIndex].TrimEnd('\r', '\n'));
-            tableIndex++;
-        }
-
-        return output.ToString().TrimEnd('\r', '\n');
-    }
-
-    private static bool IsTableLine(string line)
-    {
-        var trimmed = line.Trim();
-        if (trimmed.Length == 0)
-            return false;
-
-        if (trimmed.Contains('|'))
-            return true;
-
-        return trimmed.Length >= 3 && trimmed.All(character => character is '-' or '+' or ' ');
     }
 }

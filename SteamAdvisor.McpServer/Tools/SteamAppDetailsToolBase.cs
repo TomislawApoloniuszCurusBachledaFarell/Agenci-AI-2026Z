@@ -6,7 +6,7 @@ namespace SteamAdvisor.McpServer.Tools;
 
 public sealed record SteamGame(long AppId, string Name)
 {
-    public string Header => $"Gra: {Name} (Steam AppID: {AppId})";
+    public string Header => $"Gra: {Name}";
 }
 public abstract class SteamAppDetailsToolBase
 {
