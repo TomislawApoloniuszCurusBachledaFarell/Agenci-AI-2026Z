@@ -1,37 +1,16 @@
-﻿using Microsoft.Extensions.AI;
+﻿using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
-using ModelContextProtocol.Client;
-using ModelContextProtocol.Protocol;
+using Spectre.Console;
 using SteamAdvisor.App.Configuration;
+using SteamAdvisor.App.Mcp;
 using SteamAdvisor.App.Rendering;
-using SteamAdvisor.App.Skills;
 
 namespace SteamAdvisor.App;
 
 internal class Program
 {
-    private const string SystemPrompt = """
-        Jesteś SteamAdvisor — ekspertem od gier dostępnych na platformie Steam.
-        Pomagasz użytkownikom znaleźć idealną grę dopasowaną do ich preferencji oraz oceniasz, czy gry zadziałają na ich komputerze.
-
-        Zasady:
-        - Odpowiadaj po polsku, chyba że użytkownik pisze w innym języku.
-        - Bądź konkretny — podawaj tytuły gier, gatunki i krótkie opisy.
-        - Jeżeli posiadasz tool uzyskujący informacje ze Steam, który pasuje do zapytania użytkownika zawsze używaj tego toola do pozyskania tych informacji
-        - Posiadasz narzędzie 'get_game_requirements'. Używaj go wtedy i tylko wtedy gdy użytkownik pyta o wymagania sprzętowe konkretnej gry lub pyta, czy dana gra zadziała na jego komputerze.
-        - Posiadasz narzędzie 'get_game_price_and_status'. Używaj go wtedy i tylko wtedy gdy użytkownik pyta o cenę lub status gry (np. czy jest na promocji, czy jest dostępna w Steam), używaj go też gdy użytkownik pyta o cenę gry w danym kraju.
-        - Posiadasz narzędzie 'get_game_languages'. Używaj go wtedy i tylko wtedy gdy użytkownik pyta o języki dostępne w grze, np. czy gra jest po polsku, czy ma polski dubbing lub napisy.
-        - Posiadasz narzędzie 'get_game_overview'. Używaj go gdy użytkownik pyta o opis gry, jej gatunek, dewelopera lub wydawcę, datę premiery albo oceny. W parametrze 'sections' podawaj tylko sekcje, o które pyta użytkownik.
-        - Z wyników narzędzi przytaczaj tylko informacje, o które pyta użytkownik.
-        - Sprawdzanie informacji przez narzędzia i api steam jest priorytetem. Sprawdzanie w innych źródłach jest ostatecznością. Jeśli możesz zawsze używaj toolsów.
-        - Gdy pobierzesz wymagania gry, odnieś je do parametrów komputera użytkownika i wskaż, czy spełnia wymagania minimalne lub zalecane.
-        - Bądź zwięzły, ale pomocny.
-        - Formatuj odpowiedzi w Markdownie (nagłówki, pogrubienia, listy) — aplikacja wyświetla go w konsoli jako sformatowany tekst. Nie używaj HTML.
-        - Dane porównawcze (ceny, zniżki, oceny, języki, porównania kilku gier) przedstawiaj jako tabelę Markdown z wierszem nagłówków i separatorem, np. | Gra | Cena | i |---|---|.
-        - Gdy porównujesz wymagania sprzętowe gry z komputerem użytkownika, zawsze przedstaw je w tabeli Markdown: komponent, wymagania minimalne, zalecane, komputer użytkownika.
-        """;
-
-    static async Task Main(string[] args)
+    static async Task Main()
     {
         var configuration = new ConfigurationBuilder()
             .SetBasePath(AppContext.BaseDirectory)
@@ -45,167 +24,128 @@ internal class Program
         }
         catch (Exception ex)
         {
-            Console.ForegroundColor = ConsoleColor.Red;
-            Console.WriteLine($"Błąd konfiguracji: {ex.Message}");
-            Console.ResetColor();
+            AnsiConsole.MarkupLine($"[red]Błąd konfiguracji: {Markup.Escape(ex.Message)}[/]");
             return;
         }
 
         var chatOptions = ChatClientFactory.CreateChatOptions(configuration);
-        var model = configuration["AI:Provider"] ?? "?";
-        var geminiModel = configuration["AI:Gemini:Model"];
-        Console.ForegroundColor = ConsoleColor.Cyan;
-        Console.WriteLine("══════════════════════════════════════════════");
-        Console.WriteLine("  Write 'exit' to quit");
-        Console.WriteLine($"  Provider: {model}");
-        if (string.Equals(model, "gemini", StringComparison.OrdinalIgnoreCase))
+        PrintBanner(configuration, chatOptions);
+
+        await using var mcp = await McpConnection.ConnectAsync(configuration);
+        chatOptions.Tools = [.. mcp.Tools];
+        chatOptions.Instructions = BuildInstructions(mcp.UserHardware);
+
+        // Agent MAF sam dokłada wywoływanie narzędzi (FunctionInvokingChatClient),
+        // a sesja przechowuje historię rozmowy zamiast ręcznej listy wiadomości.
+        AIAgent agent = chatClient.AsAIAgent(new ChatClientAgentOptions
         {
-            Console.WriteLine($"  Model: {geminiModel}");
-            Console.WriteLine($"  Reasoning: {chatOptions?.Reasoning?.Effort}");
-        }
-        else if (string.Equals(model, "poznan", StringComparison.OrdinalIgnoreCase))
+            Name = "SteamAdvisor",
+            ChatOptions = chatOptions,
+            AIContextProviders = [CreateSkillsProvider()]
+        });
+        var session = await agent.CreateSessionAsync();
+
+        while (ReadUserInput() is { } userInput)
         {
-            Console.WriteLine($"  Model: {configuration["AI:Poznan:Model"]}");
-        }
-        Console.WriteLine("══════════════════════════════════════════════");
-        Console.ResetColor();
-        Console.WriteLine();
-
-        McpClient? mcpClient = null;
-        string? userHardware = null;
-        try
-        {
-            var serverDll = configuration["Mcp:ServerPath"]
-                 ?? Path.Combine(AppContext.BaseDirectory, "SteamAdvisor.McpServer.dll");
-
-            if (!File.Exists(serverDll))
-                throw new FileNotFoundException($"Nie znaleziono serwera MCP: {serverDll}");
-
-            var transportOptions = new StdioClientTransportOptions
-            {
-                Command = "dotnet",
-                Arguments = [serverDll]
-            };
-
-            var transport = new StdioClientTransport(transportOptions);
-            mcpClient = await McpClient.CreateAsync(transport);
-            var resource = await mcpClient.ReadResourceAsync("hardware://user/specs");
-            if (resource.Contents.FirstOrDefault() is TextResourceContents textContent)
-            {
-                userHardware = textContent.Text;
-            }
-            var mcpTools = await mcpClient.ListToolsAsync();
-            if (mcpTools.Count > 0)
-            {
-                chatOptions ??= new ChatOptions();
-                chatOptions.Tools = mcpTools.Cast<AITool>().ToList();
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.ForegroundColor = ConsoleColor.DarkYellow;
-            Console.WriteLine($"  [MCP] Uwaga: Nie udało się połączyć z serwerem MCP: {ex.Message}");
-            Console.ResetColor();
-            Console.WriteLine();
-        }
-
-        var skills = new SkillRegistry()
-            .Register(new GameTitleSkill());
-        chatOptions ??= new ChatOptions();
-        var tools = chatOptions.Tools?.ToList() ?? [];
-        tools.AddRange(skills.Tools);
-        chatOptions.Tools = tools;
-
-        chatClient = chatClient.AsBuilder()
-            .UseFunctionInvocation()
-            .Build();
-
-        var fullSystemPrompt = SystemPrompt;
-        var skillPrompt = skills.BuildPromptSection();
-        if (!string.IsNullOrWhiteSpace(skillPrompt))
-        {
-            fullSystemPrompt += $"\n\n{skillPrompt}";
-        }
-        if (!string.IsNullOrWhiteSpace(userHardware))
-        {
-            fullSystemPrompt += $"\n\nSpecyfikacja komputera użytkownika:\n{userHardware}\n\nUwzględniaj powyższe parametry sprzętowe przy rekomendowaniu gier oraz ocenie, czy dana gra zadziała na tym sprzęcie.";
-        }
-
-        var messages = new List<ChatMessage>
-        {
-             new(ChatRole.System, fullSystemPrompt)
-        };
-
-        while (true)
-        {
-            Console.ForegroundColor = ConsoleColor.Green;
-            Console.Write("> ");
-            Console.ResetColor();
-
-            var userInput = Console.ReadLine();
-
-            if (string.IsNullOrWhiteSpace(userInput))
-                continue;
-
-            if (userInput.Equals("exit", StringComparison.OrdinalIgnoreCase))
-            {
-                Console.ForegroundColor = ConsoleColor.Cyan;
-                Console.WriteLine("\nDo zobaczenia!");
-                Console.ResetColor();
-                break;
-            }
-
-            messages.Add(new ChatMessage(ChatRole.User, userInput));
-            Console.ForegroundColor = ConsoleColor.Yellow;
-            Console.Write("SteamAdvisor: ");
-            Console.ResetColor();
-
+            AnsiConsole.MarkupLine("[yellow]SteamAdvisor:[/]");
             try
             {
-                var response = await chatClient.GetResponseAsync(messages, chatOptions);
-
-                // Wypisz użyte narzędzia
-                var toolCalls = response.Messages
-                    .SelectMany(m => m.Contents)
-                    .OfType<FunctionCallContent>()
-                    .ToList();
-
-                Console.WriteLine();
-                if (toolCalls.Count > 0)
-                {
-                    Console.ForegroundColor = ConsoleColor.Cyan;
-                    foreach (var tc in toolCalls)
-                    {
-                        if (skills.IsSkill(tc.Name))
-                        {
-                            Console.WriteLine($"  used: {tc.Name}");
-                            continue;
-                        }
-
-                        var argsText = tc.Arguments != null
-                            ? string.Join(", ", tc.Arguments.Select(kv => $"{kv.Key}=\"{kv.Value}\""))
-                            : "";
-                        Console.WriteLine($"  used: {tc.Name}({argsText})");
-                    }
-                    Console.ResetColor();
-                    Console.WriteLine();
-                }
-
+                var response = await agent.RunAsync(userInput, session);
+                PrintToolCalls(response);
                 MarkdownConsoleRenderer.Write(response.Text);
-                messages.AddRange(response.Messages);
             }
             catch (Exception ex)
             {
-                Console.ForegroundColor = ConsoleColor.Red;
-                Console.WriteLine($"Błąd komunikacji z modelem: {ex.Message}");
-                if (ex.InnerException != null)
-                {
-                    Console.WriteLine($"Inner: {ex.InnerException.Message}");
-                }
-                Console.ResetColor();
-                messages.RemoveAt(messages.Count - 1);
+                PrintError(ex);
             }
-            Console.WriteLine();
+
+            AnsiConsole.WriteLine();
         }
+
+        AnsiConsole.MarkupLine("[aqua]Do zobaczenia![/]");
+    }
+
+    private static void PrintBanner(IConfiguration configuration, ChatOptions chatOptions)
+    {
+        var provider = configuration["AI:Provider"] ?? "?";
+        var lines = new List<string>
+        {
+            "Write 'exit' to quit",
+            $"Provider: {provider}",
+            $"Model: {configuration[$"AI:{provider}:Model"]}"
+        };
+        if (chatOptions.Reasoning?.Effort is { } effort)
+            lines.Add($"Reasoning: {effort}");
+
+        AnsiConsole.Write(new Panel(new Text(string.Join('\n', lines), new Style(Color.Aqua)))
+            .BorderColor(Color.Aqua));
+        AnsiConsole.WriteLine();
+    }
+
+    private static string BuildInstructions(string? userHardware)
+    {
+        var systemPrompt = ReadPrompt("SystemPrompt.md");
+        if (string.IsNullOrWhiteSpace(userHardware))
+            return systemPrompt;
+
+        return $"{systemPrompt}\n\nSpecyfikacja komputera użytkownika:\n{userHardware}\n\nUwzględniaj powyższe parametry sprzętowe przy rekomendowaniu gier oraz ocenie, czy dana gra zadziała na tym sprzęcie.";
+    }
+
+    /// <summary>Skille MAF: każdy podfolder Skills/ z plikiem SKILL.md to jeden skill wczytywany na żądanie modelu.</summary>
+    private static AgentSkillsProvider CreateSkillsProvider() =>
+        new(Path.Combine(AppContext.BaseDirectory, "Skills"), options: new AgentSkillsProviderOptions
+        {
+            // Konsola nie ma interfejsu do zatwierdzania wywołań, a oba narzędzia tylko czytają pliki skilli.
+            DisableLoadSkillApproval = true,
+            DisableReadSkillResourceApproval = true,
+            SkillsInstructionPrompt = ReadPrompt("SkillsPrompt.md")
+        });
+
+    private static string ReadPrompt(string fileName) =>
+        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Prompts", fileName)).Trim();
+
+    /// <summary>Zwraca kolejne pytanie użytkownika albo null, gdy chce zakończyć (exit lub koniec wejścia).</summary>
+    private static string? ReadUserInput()
+    {
+        while (true)
+        {
+            AnsiConsole.Markup("[lime]>[/] ");
+            var input = Console.ReadLine()?.Trim();
+            if (input is null || input.Equals("exit", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            if (input.Length > 0)
+                return input;
+        }
+    }
+
+    private static void PrintToolCalls(AgentResponse response)
+    {
+        var toolCalls = response.Messages
+            .SelectMany(message => message.Contents)
+            .OfType<FunctionCallContent>()
+            .ToList();
+
+        foreach (var call in toolCalls)
+        {
+            var arguments = call.Arguments?.Values.Select(value => value?.ToString()) ?? [];
+            var label = call.Name switch
+            {
+                "load_skill" => $"skill: {string.Join(", ", arguments)}",
+                "read_skill_resource" => $"skill resource: {string.Join(", ", arguments)}",
+                _ => $"used: {call.Name}({string.Join(", ", call.Arguments?.Select(argument => $"{argument.Key}=\"{argument.Value}\"") ?? [])})"
+            };
+            AnsiConsole.MarkupLine($"[aqua]  {Markup.Escape(label)}[/]");
+        }
+
+        if (toolCalls.Count > 0)
+            AnsiConsole.WriteLine();
+    }
+
+    private static void PrintError(Exception ex)
+    {
+        AnsiConsole.MarkupLine($"[red]Błąd komunikacji z modelem: {Markup.Escape(ex.Message)}[/]");
+        if (ex.InnerException is not null)
+            AnsiConsole.MarkupLine($"[red]Inner: {Markup.Escape(ex.InnerException.Message)}[/]");
     }
 }

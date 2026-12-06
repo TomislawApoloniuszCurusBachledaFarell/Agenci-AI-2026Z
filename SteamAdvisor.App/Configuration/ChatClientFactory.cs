@@ -78,11 +78,11 @@ public static class ChatClientFactory
         return chatClient.AsIChatClient();
     }
 
-    public static ChatOptions? CreateChatOptions(IConfiguration configuration)
+    public static ChatOptions CreateChatOptions(IConfiguration configuration)
     {
         var provider = configuration["AI:Provider"];
         if (!string.Equals(provider, "gemini", StringComparison.OrdinalIgnoreCase))
-            return null;
+            return new ChatOptions();
 
         var effortText = configuration["AI:Gemini:ReasoningEffort"] ?? "low";
         if (!Enum.TryParse<ReasoningEffort>(effortText, ignoreCase: true, out var effort))

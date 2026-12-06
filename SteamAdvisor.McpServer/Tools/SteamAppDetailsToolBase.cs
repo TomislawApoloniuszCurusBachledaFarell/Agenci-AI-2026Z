@@ -91,12 +91,21 @@ public abstract class SteamAppDetailsToolBase
             return (null, $"Nie znaleziono gry '{gameName}' na platformie Steam. Sprawdź pisownię tytułu.");
         }
 
-        var firstItem = items[0];
-        var appId = firstItem.GetProperty("id").GetInt64();
-        var name = firstItem.GetProperty("name").GetString() ?? gameName;
+        var candidates = items.EnumerateArray()
+            .Select(item => new SteamGame(item.GetProperty("id").GetInt64(), item.GetProperty("name").GetString() ?? gameName))
+            .ToList();
 
-        return (new SteamGame(appId, name), null);
+        // Steam często stawia wyżej kontynuację lub dodatek (np. "Hades II" przed "Hades", "Portal 2" przed "Portal"),
+        // więc najpierw szukamy tytułu zgodnego z zapytaniem, a pierwszy wynik bierzemy dopiero, gdy takiego nie ma.
+        var wantedTitle = NormalizeTitle(gameName);
+        var game = candidates.FirstOrDefault(candidate => NormalizeTitle(candidate.Name) == wantedTitle) ?? candidates[0];
+
+        return (game, null);
     }
+
+    /// <summary>Sprowadza tytuł do małych liter i cyfr, żeby "ELDEN RING", "Elden Ring" czy "Hades™" dawały ten sam klucz.</summary>
+    private static string NormalizeTitle(string title) =>
+        new(title.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 
     /// <summary>
     /// Czyści formatowanie HTML zwracane przez Steam (wymagania, języki itp.) do zwykłego tekstu.
