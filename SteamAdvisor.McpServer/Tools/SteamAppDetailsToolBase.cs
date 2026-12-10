@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using SteamAdvisor.McpServer.Services;
 
 namespace SteamAdvisor.McpServer.Tools;
 
@@ -97,15 +98,11 @@ public abstract class SteamAppDetailsToolBase
 
         // Steam często stawia wyżej kontynuację lub dodatek (np. "Hades II" przed "Hades", "Portal 2" przed "Portal"),
         // więc najpierw szukamy tytułu zgodnego z zapytaniem, a pierwszy wynik bierzemy dopiero, gdy takiego nie ma.
-        var wantedTitle = NormalizeTitle(gameName);
-        var game = candidates.FirstOrDefault(candidate => NormalizeTitle(candidate.Name) == wantedTitle) ?? candidates[0];
+        var wantedTitle = SteamText.NormalizeKey(gameName);
+        var game = candidates.FirstOrDefault(candidate => SteamText.NormalizeKey(candidate.Name) == wantedTitle) ?? candidates[0];
 
         return (game, null);
     }
-
-    /// <summary>Sprowadza tytuł do małych liter i cyfr, żeby "ELDEN RING", "Elden Ring" czy "Hades™" dawały ten sam klucz.</summary>
-    private static string NormalizeTitle(string title) =>
-        new(title.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
 
     /// <summary>
     /// Czyści formatowanie HTML zwracane przez Steam (wymagania, języki itp.) do zwykłego tekstu.

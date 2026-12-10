@@ -35,8 +35,6 @@ internal class Program
         chatOptions.Tools = [.. mcp.Tools];
         chatOptions.Instructions = BuildInstructions(mcp.UserHardware);
 
-        // Agent MAF sam dokłada wywoływanie narzędzi (FunctionInvokingChatClient),
-        // a sesja przechowuje historię rozmowy zamiast ręcznej listy wiadomości.
         AIAgent agent = chatClient.AsAIAgent(new ChatClientAgentOptions
         {
             Name = "SteamAdvisor",
@@ -88,14 +86,14 @@ internal class Program
         if (string.IsNullOrWhiteSpace(userHardware))
             return systemPrompt;
 
-        return $"{systemPrompt}\n\nSpecyfikacja komputera użytkownika:\n{userHardware}\n\nUwzględniaj powyższe parametry sprzętowe przy rekomendowaniu gier oraz ocenie, czy dana gra zadziała na tym sprzęcie.";
+        return $"{systemPrompt}\n\nSpecyfikacja komputera użytkownika:\n{userHardware}\n\n" +
+               $"Uwzględniaj powyższe parametry sprzętowe przy rekomendowaniu gier oraz ocenie, czy dana gra zadziała na tym sprzęcie.";
     }
 
     /// <summary>Skille MAF: każdy podfolder Skills/ z plikiem SKILL.md to jeden skill wczytywany na żądanie modelu.</summary>
     private static AgentSkillsProvider CreateSkillsProvider() =>
         new(Path.Combine(AppContext.BaseDirectory, "Skills"), options: new AgentSkillsProviderOptions
         {
-            // Konsola nie ma interfejsu do zatwierdzania wywołań, a oba narzędzia tylko czytają pliki skilli.
             DisableLoadSkillApproval = true,
             DisableReadSkillResourceApproval = true,
             SkillsInstructionPrompt = ReadPrompt("SkillsPrompt.md")

@@ -9,100 +9,44 @@ namespace SteamAdvisor.McpServer.Tools;
 [McpServerToolType]
 public sealed class GameOverviewTool : SteamAppDetailsToolBase
 {
-    private const string DescriptionSection = "description";
-    private const string GenresSection = "genres";
-    private const string CreatorsSection = "creators";
-    private const string ReleaseSection = "release";
-    private const string RatingsSection = "ratings";
-
-    private static readonly string[] AllSections =
-        [DescriptionSection, GenresSection, CreatorsSection, ReleaseSection, RatingsSection];
-
     protected override string OperationName => "informacji";
 
+    // Całość to kilka krótkich linii (ok. 120 tokenów), więc narzędzie zawsze zwraca wszystkie informacje,
+    // a model sam wybiera z nich to, o co pyta użytkownik.
     [McpServerTool(Name = "get_game_overview")]
     [Description("Pobiera podstawowe informacje o grze ze Steam: krótki opis, gatunki, dewelopera i wydawcę, datę premiery " +
-                 "oraz oceny (Metacritic, liczba recenzji). Parametrem 'sections' wybierz tylko te sekcje, o które pyta użytkownik; " +
-                 "pominięcie parametru zwraca wszystkie. Jeżeli gra nie istnieje, informuje o tym")]
+                 "oraz oceny (Metacritic, liczba recenzji). Jeżeli gra nie istnieje, informuje o tym")]
     public Task<string> GetGameOverviewAsync(
         [Description("Tytuł gry na platformie Steam, np. 'Cyberpunk 2077', 'The Witcher 3: Wild Hunt', 'Elden Ring'. " +
                      "Jeżeli gra nie istnieje, informuje o tym")] string gameName,
-        [Description("Opcjonalna lista sekcji do pobrania: " +
-                     "'description' (krótki opis gry), " +
-                     "'genres' (gatunki), " +
-                     "'creators' (deweloper i wydawca), " +
-                     "'release' (data premiery i czy gra już wyszła), " +
-                     "'ratings' (ocena Metacritic i liczba recenzji na Steam). " +
-                     "Pomiń, aby pobrać wszystkie sekcje.")] string[]? sections = null,
         CancellationToken cancellationToken = default)
-    {
-        var selectedSections = NormalizeSections(sections);
-        return ExecuteAsync(
-            gameName,
-            DefaultCountryCode,
-            (game, data) => FormatSections(game, data, selectedSections),
-            cancellationToken);
-    }
+        => ExecuteAsync(gameName, DefaultCountryCode, cancellationToken);
 
     protected override string FormatResult(SteamGame game, JsonElement data)
-        => FormatSections(game, data, AllSections);
-
-    private static IReadOnlyCollection<string> NormalizeSections(string[]? sections)
     {
-        var known = (sections ?? [])
-            .Where(s => !string.IsNullOrWhiteSpace(s))
-            .Select(s => s.Trim().ToLowerInvariant())
-            .Where(AllSections.Contains)
-            .ToHashSet();
+        var description = CleanHtml(GetString(data, "short_description"));
 
-        return known.Count > 0 ? known : AllSections;
-    }
+        var metacritic = data.TryGetProperty("metacritic", out var mc) &&
+                         mc.TryGetProperty("score", out var score) &&
+                         score.TryGetInt32(out var scoreValue)
+            ? $"{scoreValue}/100"
+            : "brak oceny";
 
-    private static string FormatSections(SteamGame game, JsonElement data, IReadOnlyCollection<string> sections)
-    {
-        var result = new StringBuilder(game.Header).Append('\n');
-        if (sections.Contains(DescriptionSection))
-        {
-            var description = CleanHtml(GetString(data, "short_description"));
-            result.Append("Opis: ").Append(string.IsNullOrEmpty(description) ? "brak" : description).Append('\n');
-        }
+        var reviews = data.TryGetProperty("recommendations", out var recs) &&
+                      recs.TryGetProperty("total", out var total) &&
+                      total.TryGetInt32(out var totalValue)
+            ? totalValue.ToString("N0", CultureInfo.GetCultureInfo("pl-PL"))
+            : "brak danych";
 
-        if (sections.Contains(GenresSection))
-        {
-            var genres = GetStringArray(data, "genres", "description");
-            result.Append("Gatunki: ").Append(JoinOrMissing(genres)).Append('\n');
-        }
-
-        if (sections.Contains(CreatorsSection))
-        {
-            result.Append("Deweloper: ").Append(JoinOrMissing(GetStringArray(data, "developers"))).Append('\n');
-            result.Append("Wydawca: ").Append(JoinOrMissing(GetStringArray(data, "publishers"))).Append('\n');
-        }
-
-        if (sections.Contains(ReleaseSection))
-        {
-            result.Append("Premiera: ").Append(FormatRelease(data)).Append('\n');
-        }
-
-        if (sections.Contains(RatingsSection))
-        {
-            var metacritic = data.TryGetProperty("metacritic", out var mc) &&
-                             mc.TryGetProperty("score", out var score) &&
-                             score.TryGetInt32(out var scoreValue)
-                ? $"{scoreValue}/100"
-                : "brak oceny";
-
-            var reviews = data.TryGetProperty("recommendations", out var recs) &&
-                          recs.TryGetProperty("total", out var total) &&
-                          total.TryGetInt32(out var totalValue)
-                ? totalValue.ToString("N0", CultureInfo.GetCultureInfo("pl-PL"))
-                : "brak danych";
-
-            result.Append("Metacritic: ").Append(metacritic).Append('\n');
-            result.Append("Liczba recenzji na Steam: ").Append(reviews).Append('\n');
-        }
-
-        return result.ToString().TrimEnd();
+        return new StringBuilder(game.Header).Append('\n')
+            .Append("Opis: ").Append(string.IsNullOrEmpty(description) ? "brak" : description).Append('\n')
+            .Append("Gatunki: ").Append(JoinOrMissing(GetStringArray(data, "genres", "description"))).Append('\n')
+            .Append("Deweloper: ").Append(JoinOrMissing(GetStringArray(data, "developers"))).Append('\n')
+            .Append("Wydawca: ").Append(JoinOrMissing(GetStringArray(data, "publishers"))).Append('\n')
+            .Append("Premiera: ").Append(FormatRelease(data)).Append('\n')
+            .Append("Metacritic: ").Append(metacritic).Append('\n')
+            .Append("Liczba recenzji na Steam: ").Append(reviews)
+            .ToString();
     }
 
     private static string FormatRelease(JsonElement data)
