@@ -1,12 +1,13 @@
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using SteamAdvisor.McpServer.Services;
 
 namespace SteamAdvisor.McpServer.Tools;
 
 public sealed record SteamGame(long AppId, string Name)
 {
-    public string Header => $"Gra: {Name} (Steam AppID: {AppId})";
+    public string Header => $"Gra: {Name}";
 }
 public abstract class SteamAppDetailsToolBase
 {
@@ -91,11 +92,16 @@ public abstract class SteamAppDetailsToolBase
             return (null, $"Nie znaleziono gry '{gameName}' na platformie Steam. Sprawdź pisownię tytułu.");
         }
 
-        var firstItem = items[0];
-        var appId = firstItem.GetProperty("id").GetInt64();
-        var name = firstItem.GetProperty("name").GetString() ?? gameName;
+        var candidates = items.EnumerateArray()
+            .Select(item => new SteamGame(item.GetProperty("id").GetInt64(), item.GetProperty("name").GetString() ?? gameName))
+            .ToList();
 
-        return (new SteamGame(appId, name), null);
+        // Steam często stawia wyżej kontynuację lub dodatek (np. "Hades II" przed "Hades", "Portal 2" przed "Portal"),
+        // więc najpierw szukamy tytułu zgodnego z zapytaniem, a pierwszy wynik bierzemy dopiero, gdy takiego nie ma.
+        var wantedTitle = SteamText.NormalizeKey(gameName);
+        var game = candidates.FirstOrDefault(candidate => SteamText.NormalizeKey(candidate.Name) == wantedTitle) ?? candidates[0];
+
+        return (game, null);
     }
 
     /// <summary>

@@ -21,7 +21,8 @@ builder.Services.AddMcpServer(options =>
 .WithTools<GameRequirementsTool>()
 .WithTools<GamePriceTool>()
 .WithTools<GameLanguagesTool>()
-.WithTools<GameOverviewTool>();
+.WithTools<GameOverviewTool>()
+.WithTools<SearchGamesTool>();
 
 var app = builder.Build();
 await app.RunAsync();
